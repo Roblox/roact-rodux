@@ -218,8 +218,28 @@ local function connect<StoreState, Props, MappedStatePartialProps, MappedDispatc
 
 		function Connection:didMount()
 			local updateStateWithStore = function(storeState)
+				-- Map the new store state before scheduling anything. When the
+				-- result is shallow-equal to the mapped state we already have,
+				-- the updater below would return nil anyway, but calling
+				-- setState still schedules a render pass that walks the tree
+				-- down to this component. Skipping it avoids that work. Any
+				-- render of this component re-maps from store:getState() in
+				-- getDerivedStateFromProps, so already-queued updates stay
+				-- correct. If mapStateToProps throws here, fall back to the
+				-- updater so the error surfaces during render, as before.
+				local innerProps = self.props.innerProps
+				local ok, eagerMappedStoreState = pcall(self.state.mapStateToProps, storeState, innerProps)
+				if ok and shallowEqual(eagerMappedStoreState, self.state.mappedStoreState) then
+					return
+				end
+
 				self:setState(function(prevState, props)
-					local mappedStoreState = prevState.mapStateToProps(storeState, props.innerProps)
+					local mappedStoreState
+					if ok and props.innerProps == innerProps then
+						mappedStoreState = eagerMappedStoreState
+					else
+						mappedStoreState = prevState.mapStateToProps(storeState, props.innerProps)
+					end
 
 					-- We run this check here so that we only check shallow
 					-- equality with the result of mapStateToProps, and not the

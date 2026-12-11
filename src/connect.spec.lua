@@ -179,6 +179,149 @@ return function()
 		Roact.unmount(handle)
 	end)
 
+	it("should not call setState when mapStateToProps returns the same data", function()
+		local function mapStateToProps(state)
+			return {
+				count = state.count,
+			}
+		end
+
+		-- Count setState calls made by connections created while the spy is
+		-- installed. Scheduling an update that ends up as a no-op still costs
+		-- a render pass, so connect should not schedule one at all.
+		local setStateCount = 0
+		local originalSetState = Roact.Component.setState
+		Roact.Component.setState = function(...)
+			setStateCount = setStateCount + 1
+			return originalSetState(...)
+		end
+
+		local renderCount = 0
+		local lastCount = nil
+		local function SomeComponent(props)
+			renderCount = renderCount + 1
+			lastCount = props.count
+		end
+
+		local ok, ConnectedSomeComponent = pcall(function()
+			return connect(mapStateToProps)(SomeComponent)
+		end)
+		Roact.Component.setState = originalSetState
+		assert(ok, ConnectedSomeComponent)
+
+		local store = Rodux.Store.new(reducer)
+		local tree = Roact.createElement(StoreProvider, {
+			store = store,
+		}, {
+			someComponent = Roact.createElement(ConnectedSomeComponent),
+		})
+
+		local handle = Roact.mount(tree)
+
+		-- The mapped state did not change between init and didMount.
+		expect(setStateCount).to.equal(0)
+		expect(renderCount).to.equal(1)
+
+		store:dispatch({ type = "an unknown action" })
+		store:flush()
+
+		expect(setStateCount).to.equal(0)
+		expect(renderCount).to.equal(1)
+
+		store:dispatch({ type = "increment" })
+		store:flush()
+
+		expect(setStateCount).to.equal(1)
+		expect(renderCount).to.equal(2)
+		expect(lastCount).to.equal(1)
+
+		store:dispatch({ type = "an unknown action" })
+		store:flush()
+
+		expect(setStateCount).to.equal(1)
+		expect(renderCount).to.equal(2)
+
+		Roact.unmount(handle)
+	end)
+
+	it("should map store state with the latest props after the parent re-renders", function()
+		local function mapStateToProps(state, props)
+			return {
+				value = state.count * props.multiplier,
+			}
+		end
+
+		local lastValue = nil
+		local function SomeComponent(props)
+			lastValue = props.value
+		end
+
+		local ConnectedSomeComponent = connect(mapStateToProps)(SomeComponent)
+
+		local store = Rodux.Store.new(reducer)
+		local function makeTree(multiplier)
+			return Roact.createElement(StoreProvider, {
+				store = store,
+			}, {
+				someComponent = Roact.createElement(ConnectedSomeComponent, {
+					multiplier = multiplier,
+				}),
+			})
+		end
+
+		local handle = Roact.mount(makeTree(2))
+
+		store:dispatch({ type = "increment" })
+		store:flush()
+		expect(lastValue).to.equal(2)
+
+		handle = Roact.update(handle, makeTree(3))
+		expect(lastValue).to.equal(3)
+
+		store:dispatch({ type = "an unknown action" })
+		store:flush()
+		expect(lastValue).to.equal(3)
+
+		store:dispatch({ type = "increment" })
+		store:flush()
+		expect(lastValue).to.equal(6)
+
+		Roact.unmount(handle)
+	end)
+
+	it("should still report mapStateToProps errors thrown during a store change", function()
+		local shouldThrow = false
+		local function mapStateToProps(state)
+			if shouldThrow then
+				error("mapStateToProps failed")
+			end
+
+			return {
+				count = state.count,
+			}
+		end
+
+		local ConnectedSomeComponent = connect(mapStateToProps)(NoopComponent)
+
+		local store = Rodux.Store.new(reducer)
+		local tree = Roact.createElement(StoreProvider, {
+			store = store,
+		}, {
+			someComponent = Roact.createElement(ConnectedSomeComponent),
+		})
+
+		local handle = Roact.mount(tree)
+
+		shouldThrow = true
+		store:dispatch({ type = "increment" })
+		expect(function()
+			store:flush()
+		end).to.throw()
+
+		shouldThrow = false
+		Roact.unmount(handle)
+	end)
+
 	it("should only call mapDispatchToProps once and never re-render if no mapStateToProps was passed", function()
 		local dispatchCount = 0
 		local mapDispatchToProps = function(dispatch)
